@@ -1,5 +1,6 @@
-//! Format-5 AOT image header (`BUNAOT01`), 27 image sections, `FunctionStarts`, `ImageFunctions`,
-//! `ImageFrame`, `StubAddressInImage`, `StubReturnSite`, and `hasWellFormedTables` validation.
+//! Format-5 and format-6 AOT image headers (`BUNAOT01`), 27 or 28 image sections,
+//! `FunctionStarts`, `ImageFunctions`, `ImageFrame`, `StubAddressInImage`,
+//! `StubReturnSite`, and `hasWellFormedTables` validation.
 
 use std::mem::{offset_of, size_of};
 
@@ -15,8 +16,19 @@ pub const IMAGE_MAGIC: u64 = 0x3130_544f_414e_5542;
 /// Magic bytes as an 8-byte slice.
 pub const IMAGE_MAGIC_BYTES: &[u8; 8] = b"BUNAOT01";
 
-/// Expected format version for format-5 images.
-pub const IMAGE_FORMAT_VERSION: u32 = 5;
+/// Native `ImageHeader` format version (`6`), the latest this crate models.
+pub const IMAGE_FORMAT_VERSION: u32 = 6;
+
+/// Earliest AOT image format version this crate can parse (`5`).
+///
+/// A format-5 header is one `ImageSectionRange` (8 bytes) shorter than the
+/// native layout: it has no trailing `InlinedStrings` section. [`AotImage::parse`]
+/// widens it into the native shape with that slot zeroed, so every accessor
+/// below sees a format-6 header regardless of the version on disk.
+pub const IMAGE_FORMAT_VERSION_V5: u32 = 5;
+
+/// Byte size of a format-5 `ImageHeader` (8 bytes shorter than the native layout).
+pub const IMAGE_HEADER_SIZE_V5: usize = 576;
 
 /// Minimum image page size (`16 KiB` on Darwin/x86_64/Windows; `64 KiB` on Linux ARM64 is a multiple).
 pub const MIN_IMAGE_PAGE_SIZE: u64 = 16 * 1024;
@@ -24,8 +36,17 @@ pub const MIN_IMAGE_PAGE_SIZE: u64 = 16 * 1024;
 /// Byte alignment of every section inside an AOT image (`16` bytes).
 pub const IMAGE_SECTION_ALIGNMENT: usize = 16;
 
-/// Number of sections in format-5 `ImageHeader`.
-pub const NUMBER_OF_IMAGE_SECTIONS: usize = 27;
+/// Number of sections in the native (format-6) `ImageHeader`.
+pub const NUMBER_OF_IMAGE_SECTIONS: usize = 28;
+
+/// File offset of `ImageHeader::format_version`, identical across versions.
+const FORMAT_VERSION_OFFSET: usize = offset_of!(ImageHeader, format_version);
+
+/// End of the `sections` array in the native (format-6) header.
+const SECTIONS_END: usize = offset_of!(ImageHeader, counts);
+
+/// End of the `sections` array in a format-5 header (one section shorter).
+const V5_SECTIONS_END: usize = SECTIONS_END - size_of::<ImageSectionRange>();
 
 /// Number of `JSC::AOT::Entry` entries in the format-5 runtime table.
 pub const NUMBER_OF_RUNTIME_ENTRIES: usize = 651;
@@ -201,7 +222,8 @@ pub struct ImageNumberRanges {
 
 const _: () = assert!(size_of::<ImageNumberRanges>() == 28);
 
-/// The 27 sections of a format-5 `BUNAOT01` image (`AOTImageFormat.h:122-155`).
+/// The 28 sections of a format-6 `BUNAOT01` image (`AOTImageFormat.h:122-150`).
+/// Format 5 has the first 27; `InlinedStrings` was added in format 6.
 #[repr(u8)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum ImageSection {
@@ -259,10 +281,12 @@ pub enum ImageSection {
     MethodTable = 25,
     /// Slot handler offsets (`uint32_t`).
     SlotHandlers = 26,
+    /// Inlined short-string bytes (`uint8_t`); added in format 6.
+    InlinedStrings = 27,
 }
 
 impl ImageSection {
-    /// All 27 sections in header index order (`0..27`).
+    /// All 28 sections in header index order (`0..28`).
     pub const ALL: [Self; NUMBER_OF_IMAGE_SECTIONS] = [
         Self::Functions,
         Self::FunctionStarts,
@@ -291,6 +315,7 @@ impl ImageSection {
         Self::StubReturnSites,
         Self::MethodTable,
         Self::SlotHandlers,
+        Self::InlinedStrings,
     ];
 
     /// Canonical C++ section name from `FOR_EACH_AOT_IMAGE_SECTION`.
@@ -324,6 +349,7 @@ impl ImageSection {
             Self::StubReturnSites => "StubReturnSites",
             Self::MethodTable => "MethodTable",
             Self::SlotHandlers => "SlotHandlers",
+            Self::InlinedStrings => "InlinedStrings",
         }
     }
 
@@ -354,7 +380,8 @@ impl ImageSection {
             | Self::Identifiers
             | Self::RegExpDetails
             | Self::WebAssemblyDirectory
-            | Self::ProgramTables => 1,
+            | Self::ProgramTables
+            | Self::InlinedStrings => 1,
             Self::NamesOfSites => 2,
             Self::StringHeaders => match form {
                 ImageForm::Absolute => SIZE_OF_IMAGE_STRING_HEADER,
@@ -366,7 +393,8 @@ impl ImageSection {
     }
 }
 
-/// 576-byte `JSC::AOT::ImageHeader` for format-5 AOT images.
+/// 584-byte `JSC::AOT::ImageHeader` for format-6 AOT images. A format-5 header
+/// is widened into this layout by [`AotImage::parse`] (see [`IMAGE_FORMAT_VERSION_V5`]).
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable, Serialize)]
 pub struct ImageHeader {
@@ -394,7 +422,8 @@ pub struct ImageHeader {
     pub options: RecordedOptions,
     /// Heap configuration required by the image.
     pub heap: ImageHeapOptions,
-    /// Section directory for all 27 sections (`0..27`).
+    /// Section directory for all 28 sections (`0..28`); index 27 (`InlinedStrings`)
+    /// is zeroed when the image on disk was format 5.
     pub sections: [ImageSectionRange; NUMBER_OF_IMAGE_SECTIONS],
     /// Function and RegExp counts.
     pub counts: ImageCounts,
@@ -412,7 +441,9 @@ pub struct ImageHeader {
     pub numbers: ImageNumberRanges,
 }
 
-const _: () = assert!(size_of::<ImageHeader>() == 576);
+const _: () = assert!(size_of::<ImageHeader>() == 584);
+const _: () =
+    assert!(IMAGE_HEADER_SIZE_V5 == size_of::<ImageHeader>() - size_of::<ImageSectionRange>());
 const _: () = assert!(offset_of!(ImageHeader, magic) == 0);
 const _: () = assert!(offset_of!(ImageHeader, stamp) == 8);
 const _: () = assert!(offset_of!(ImageHeader, identity) == 16);
@@ -424,19 +455,19 @@ const _: () = assert!(offset_of!(ImageHeader, executable_size) == 64);
 const _: () = assert!(offset_of!(ImageHeader, format_version) == 72);
 const _: () = assert!(offset_of!(ImageHeader, options) == 80);
 const _: () = assert!(offset_of!(ImageHeader, sections) == 112);
-const _: () = assert!(offset_of!(ImageHeader, counts) == 328);
-const _: () = assert!(offset_of!(ImageHeader, code) == 336);
+const _: () = assert!(offset_of!(ImageHeader, counts) == 336);
+const _: () = assert!(offset_of!(ImageHeader, code) == 344);
 const _: () =
-    assert!(offset_of!(ImageHeader, code) + offset_of!(ImageCodeRanges, ffi_code_size) == 360);
+    assert!(offset_of!(ImageHeader, code) + offset_of!(ImageCodeRanges, ffi_code_size) == 368);
 const _: () =
-    assert!(offset_of!(ImageHeader, code) + offset_of!(ImageCodeRanges, constants_offset) == 368);
+    assert!(offset_of!(ImageHeader, code) + offset_of!(ImageCodeRanges, constants_offset) == 376);
 const _: () =
-    assert!(offset_of!(ImageHeader, code) + offset_of!(ImageCodeRanges, constants_size) == 372);
-const _: () = assert!(offset_of!(ImageHeader, flags) == 376);
-const _: () = assert!(offset_of!(ImageHeader, entries_used) == 380);
-const _: () = assert!(offset_of!(ImageHeader, single_return_sites) == 464);
-const _: () = assert!(offset_of!(ImageHeader, number_of_stubs_found_by_key) == 544);
-const _: () = assert!(offset_of!(ImageHeader, numbers) == 548);
+    assert!(offset_of!(ImageHeader, code) + offset_of!(ImageCodeRanges, constants_size) == 380);
+const _: () = assert!(offset_of!(ImageHeader, flags) == 384);
+const _: () = assert!(offset_of!(ImageHeader, entries_used) == 388);
+const _: () = assert!(offset_of!(ImageHeader, single_return_sites) == 472);
+const _: () = assert!(offset_of!(ImageHeader, number_of_stubs_found_by_key) == 552);
+const _: () = assert!(offset_of!(ImageHeader, numbers) == 556);
 
 /// Flag bits from `JSC::AOT::ImageFlag`.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -899,7 +930,7 @@ fn read_u32_slice(bytes: &[u8], word_index: usize) -> Result<u32, ImageError> {
     Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
 }
 
-/// Zero-copy view over a validated format-5 `BUNAOT01` AOT image.
+/// Zero-copy view over a validated format-5 or format-6 `BUNAOT01` AOT image.
 #[derive(Clone, Debug)]
 pub struct AotImage<'a> {
     bytes: &'a [u8],
@@ -910,27 +941,52 @@ pub struct AotImage<'a> {
 
 impl<'a> AotImage<'a> {
     /// Validates and constructs a zero-copy [`AotImage`] from `bytes`, verifying `magic`,
-    /// `formatVersion == 5`, all 27 `ImageSection` bounds, code sub-ranges, `ImageFunctions`,
+    /// `formatVersion` in `5..=6`, all `ImageSection` bounds, code sub-ranges, `ImageFunctions`,
     /// `FunctionStarts`, `CodeGranules`, `SharedCodeCopies`, and `ProgramTables` (`CYPD`) with
     /// all 103 `TableRange` bounds checks (`AOTImage.cpp::hasWellFormedTables`).
     ///
+    /// A format-5 header is widened into the native format-6 layout with a zeroed
+    /// `InlinedStrings` slot, so the rest of this crate is version-agnostic.
+    ///
     /// # Errors
     /// Returns [`ImageError::InvalidImageHeader`] if `bytes` is too small or lacks `BUNAOT01`,
-    /// [`ImageError::UnsupportedFormatVersion`] if `formatVersion != 5`,
+    /// [`ImageError::UnsupportedFormatVersion`] if `formatVersion` is outside `5..=6`,
     /// [`ImageError::MalformedTables`] if any section or table invariant fails, or
     /// [`ImageError::MalformedProgramTables`] if `ProgramTables` validation fails.
     pub fn parse(bytes: &'a [u8]) -> Result<Self, ImageError> {
-        if bytes.len() < size_of::<ImageHeader>() {
+        // The header prefix up to the `sections` array is identical across
+        // supported versions, so `magic` and `format_version` can be read before
+        // the version-dependent layout is known.
+        if bytes.len() < IMAGE_HEADER_SIZE_V5
+            || bytes[..IMAGE_MAGIC_BYTES.len()] != IMAGE_MAGIC_BYTES[..]
+        {
             return Err(ImageError::InvalidImageHeader);
         }
-        let header: ImageHeader = pod_read_unaligned(&bytes[..size_of::<ImageHeader>()]);
+        let format_version = u32::from_le_bytes(
+            bytes[FORMAT_VERSION_OFFSET..FORMAT_VERSION_OFFSET + 4]
+                .try_into()
+                .expect("4-byte version field"),
+        );
+        let header: ImageHeader = match format_version {
+            IMAGE_FORMAT_VERSION => {
+                if bytes.len() < size_of::<ImageHeader>() {
+                    return Err(ImageError::InvalidImageHeader);
+                }
+                pod_read_unaligned(&bytes[..size_of::<ImageHeader>()])
+            }
+            IMAGE_FORMAT_VERSION_V5 => {
+                // Format 5 has no trailing `InlinedStrings` section; widen the
+                // 576-byte header into the native layout, leaving that slot zeroed.
+                let mut widened = [0u8; size_of::<ImageHeader>()];
+                widened[..V5_SECTIONS_END].copy_from_slice(&bytes[..V5_SECTIONS_END]);
+                widened[SECTIONS_END..]
+                    .copy_from_slice(&bytes[V5_SECTIONS_END..IMAGE_HEADER_SIZE_V5]);
+                pod_read_unaligned(&widened)
+            }
+            found => return Err(ImageError::UnsupportedFormatVersion { found }),
+        };
         if header.magic != IMAGE_MAGIC {
             return Err(ImageError::InvalidImageHeader);
-        }
-        if header.format_version != IMAGE_FORMAT_VERSION {
-            return Err(ImageError::UnsupportedFormatVersion {
-                found: header.format_version,
-            });
         }
         if header.size as usize > bytes.len() {
             return Err(ImageError::MalformedTables(
@@ -1274,9 +1330,22 @@ fn validate_code_ranges(header: &ImageHeader) -> Result<(), ImageError> {
 }
 
 fn validate_sections(header: &ImageHeader, form: ImageForm) -> Result<(), ImageError> {
-    let mut end = size_of::<ImageHeader>() as u64;
+    // The first section starts after the header as it was laid out on disk, which
+    // is one `ImageSectionRange` shorter for format 5.
+    let mut end = if header.format_version == IMAGE_FORMAT_VERSION_V5 {
+        IMAGE_HEADER_SIZE_V5
+    } else {
+        size_of::<ImageHeader>()
+    } as u64;
     for section in ImageSection::ALL {
         let range = header.sections[section as usize];
+        // A section absent on disk occupies no bytes and carries no offset. The
+        // only such section is `InlinedStrings` in a format-5 image widened by
+        // `parse`; a real section, even an empty one, is placed at a nonzero
+        // offset, so the original ordering checks still apply to every image.
+        if range.offset == 0 && range.size == 0 {
+            continue;
+        }
         let range_end = u64::from(range.offset) + u64::from(range.size);
         if !(range.offset as usize).is_multiple_of(IMAGE_SECTION_ALIGNMENT)
             || u64::from(range.offset) < end

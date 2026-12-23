@@ -133,5 +133,5 @@ fn inspect_bytes_parses_synthetic_elf_and_image() {
     assert_eq!(report.images.len(), 1);
     assert_eq!(report.images[0].form, ImageForm::PositionIndependent);
     assert_eq!(report.images[0].program_tables.table_count, 103);
-    assert_eq!(report.images[0].sections.len(), 27);
+    assert_eq!(report.images[0].sections.len(), 28);
 }

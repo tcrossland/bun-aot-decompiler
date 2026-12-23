@@ -13,7 +13,8 @@ fn format_record_sizes_and_offsets() {
     assert_eq!(size_of::<ImageCounts>(), 8);
     assert_eq!(size_of::<ImageCodeRanges>(), 40);
     assert_eq!(size_of::<ImageNumberRanges>(), 28);
-    assert_eq!(size_of::<ImageHeader>(), 576);
+    assert_eq!(size_of::<ImageHeader>(), 584);
+    assert_eq!(IMAGE_HEADER_SIZE_V5, 576);
     assert_eq!(size_of::<ImageFrame>(), 8);
     assert_eq!(size_of::<ImageInnerEntry>(), 8);
     assert_eq!(size_of::<StubAddressInImage>(), 16);
@@ -32,21 +33,24 @@ fn format_record_sizes_and_offsets() {
     assert_eq!(offset_of!(ImageHeader, format_version), 72);
     assert_eq!(offset_of!(ImageHeader, options), 80);
     assert_eq!(offset_of!(ImageHeader, sections), 112);
-    assert_eq!(offset_of!(ImageHeader, counts), 328);
-    assert_eq!(offset_of!(ImageHeader, code), 336);
-    assert_eq!(offset_of!(ImageHeader, flags), 376);
-    assert_eq!(offset_of!(ImageHeader, entries_used), 380);
-    assert_eq!(offset_of!(ImageHeader, single_return_sites), 464);
-    assert_eq!(offset_of!(ImageHeader, number_of_stubs_found_by_key), 544);
-    assert_eq!(offset_of!(ImageHeader, numbers), 548);
-    assert_eq!(ImageSection::ALL.len(), 27);
+    assert_eq!(offset_of!(ImageHeader, counts), 336);
+    assert_eq!(offset_of!(ImageHeader, code), 344);
+    assert_eq!(offset_of!(ImageHeader, flags), 384);
+    assert_eq!(offset_of!(ImageHeader, entries_used), 388);
+    assert_eq!(offset_of!(ImageHeader, single_return_sites), 472);
+    assert_eq!(offset_of!(ImageHeader, number_of_stubs_found_by_key), 552);
+    assert_eq!(offset_of!(ImageHeader, numbers), 556);
+    assert_eq!(ImageSection::ALL.len(), 28);
     assert_eq!(ImageSection::ProgramTables as usize, 22);
     assert_eq!(ImageSection::SlotHandlers as usize, 26);
+    assert_eq!(ImageSection::InlinedStrings as usize, 27);
     assert_eq!(NUMBER_OF_PROGRAM_TABLES, 103);
 }
 
-#[test]
-fn parses_minimal_valid_format5_image() {
+/// Builds a minimal valid image: empty `Functions`/`FunctionStarts`/`CodeGranules`,
+/// a `ProgramTables` header, and every other section empty. Returns the native
+/// (format-6) header and the image bytes with that header written in.
+fn build_minimal_image() -> (ImageHeader, Vec<u8>) {
     let page = MIN_IMAGE_PAGE_SIZE as usize;
     let total_size = page * 2;
     let mut image = vec![0u8; total_size];
@@ -82,9 +86,7 @@ fn parses_minimal_valid_format5_image() {
         match section {
             ImageSection::Functions => {
                 let start = alloc(section, 12);
-                image[start..start + 4].copy_from_slice(&0u32.to_le_bytes());
-                image[start + 4..start + 8].copy_from_slice(&0u32.to_le_bytes());
-                image[start + 8..start + 12].copy_from_slice(&0u32.to_le_bytes());
+                image[start..start + 12].fill(0);
             }
             ImageSection::FunctionStarts => {
                 alloc(section, 8);
@@ -106,10 +108,55 @@ fn parses_minimal_valid_format5_image() {
     }
 
     image[..size_of::<ImageHeader>()].copy_from_slice(bytes_of(&header));
-    let parsed = AotImage::parse(&image).expect("minimal format-5 image should validate");
+    (header, image)
+}
+
+#[test]
+fn parses_minimal_valid_format6_image() {
+    let (_header, image) = build_minimal_image();
+    let parsed = AotImage::parse(&image).expect("minimal format-6 image should validate");
+    assert_eq!(parsed.header().format_version, IMAGE_FORMAT_VERSION);
     assert_eq!(parsed.form(), ImageForm::PositionIndependent);
     assert!(parsed.decode_function_starts().expect("starts").is_empty());
     assert_eq!(parsed.image_functions().expect("functions").count(), 0);
+    assert!(
+        parsed
+            .section_bytes(ImageSection::InlinedStrings)
+            .is_empty()
+    );
+}
+
+#[test]
+fn widens_and_parses_minimal_valid_format5_image() {
+    // A format-5 header has no trailing InlinedStrings section, so it is one
+    // ImageSectionRange shorter. Rewrite the native header region of a minimal
+    // image into that layout, keeping the section data at its original offsets.
+    let (mut header, image) = build_minimal_image();
+    header.format_version = IMAGE_FORMAT_VERSION_V5;
+    let native = bytes_of(&header);
+    let v6_sections_end = offset_of!(ImageHeader, counts);
+    let v5_sections_end = v6_sections_end - size_of::<ImageSectionRange>();
+
+    let mut v5_image = image;
+    v5_image[..v5_sections_end].copy_from_slice(&native[..v5_sections_end]);
+    v5_image[v5_sections_end..IMAGE_HEADER_SIZE_V5].copy_from_slice(&native[v6_sections_end..]);
+    v5_image[IMAGE_HEADER_SIZE_V5..size_of::<ImageHeader>()].fill(0);
+
+    let parsed =
+        AotImage::parse(&v5_image).expect("minimal format-5 image should widen and validate");
+    assert_eq!(parsed.header().format_version, IMAGE_FORMAT_VERSION_V5);
+    assert_eq!(parsed.form(), ImageForm::PositionIndependent);
+    // A field in the shifted suffix lands correctly after widening.
+    assert_eq!(
+        parsed.header().code.reg_exp_code_offset,
+        MIN_IMAGE_PAGE_SIZE as u32
+    );
+    assert_eq!(parsed.image_functions().expect("functions").count(), 0);
+    assert!(
+        parsed
+            .section_bytes(ImageSection::InlinedStrings)
+            .is_empty()
+    );
 }
 
 #[test]

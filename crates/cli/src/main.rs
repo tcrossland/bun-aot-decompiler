@@ -1,4 +1,4 @@
-//! CLI entrypoint (`bun-aot-decompiler`) for inspecting format-5 Bun AOT executables and
+//! CLI entrypoint (`bun-aot-decompiler`) for inspecting format-5 and format-6 Bun AOT executables and
 //! generating shell completions.
 
 use std::fs::File;
@@ -24,7 +24,7 @@ use indicatif::ProgressBar;
 #[command(
     name = "bun-aot-decompiler",
     version,
-    about = "Inspect and decode format-5 Bun AOT standalone executables"
+    about = "Inspect and decode format-5 and format-6 Bun AOT standalone executables"
 )]
 pub struct Cli {
     /// Subcommand to run.

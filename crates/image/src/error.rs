@@ -33,8 +33,8 @@ pub enum ImageError {
     #[error("invalid or missing AOT image header")]
     InvalidImageHeader,
 
-    /// AOT image format version does not match format 5.
-    #[error("unsupported AOT image format version {found} (expected 5)")]
+    /// AOT image format version is outside the supported range (`5..=6`).
+    #[error("unsupported AOT image format version {found} (expected 5 or 6)")]
     UnsupportedFormatVersion {
         /// Format version stored in the image header.
         found: u32,
